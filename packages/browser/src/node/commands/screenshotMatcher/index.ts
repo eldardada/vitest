@@ -5,10 +5,9 @@ import type { BrowserCommand, BrowserCommandContext } from 'vitest/node'
 import type { ScreenshotMatcherArguments, ScreenshotMatcherOutput } from '../../../shared/screenshotMatcher/types'
 import type { AnyCodec } from './codecs'
 import type { AnyComparator } from './comparators'
-import type { TypedArray } from './types'
-import type { ResolvedOptions } from './utils'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { basename, dirname } from 'pathe'
+import type { IO, ResolvedOptions } from './utils'
+import { isUint8ClampedArray } from 'node:util/types'
+import { basename } from 'pathe'
 import { asyncTimeout, resolveOptions, takeDecodedScreenshot, takeScreenshotBuffer } from './utils'
 
 /** Decoded image data with dimensions metadata. */
@@ -87,6 +86,7 @@ export const screenshotMatcher: BrowserCommand<ScreenshotMatcherArguments> = asy
   const {
     codec,
     comparator,
+    io,
     paths,
     resolvedOptions: { comparatorName, comparatorOptions, screenshotOptions, timeout },
   } = resolveOptions({ context, name, testName, options })
@@ -100,7 +100,7 @@ export const screenshotMatcher: BrowserCommand<ScreenshotMatcherArguments> = asy
     target,
   } satisfies Parameters<typeof takeScreenshotBuffer>[0]
 
-  const referenceFile = await readFile(paths.reference).catch(() => null)
+  const referenceFile = await io.read(paths.reference)
   let reference: DecodedImage | null = null
   let initialScreenshot: CapturedScreenshot | null = null
 
@@ -110,7 +110,15 @@ export const screenshotMatcher: BrowserCommand<ScreenshotMatcherArguments> = asy
 
     // Keep custom comparator semantics intact: only the built-in pixelmatch
     // comparator is known to pass byte-identical PNGs without side effects.
-    if (comparatorName === 'pixelmatch' && Buffer.compare(referenceFile, initialScreenshotBuffer) === 0) {
+    if (
+      comparatorName === 'pixelmatch'
+      && Buffer.compare(
+        isUint8ClampedArray(referenceFile)
+          ? Uint8Array.from(referenceFile)
+          : referenceFile,
+        initialScreenshotBuffer,
+      ) === 0
+    ) {
       return buildOutput({ type: 'matched-immediately' }, timeout)
     }
 
@@ -148,7 +156,7 @@ export const screenshotMatcher: BrowserCommand<ScreenshotMatcherArguments> = asy
     comparatorOptions,
   })
 
-  await performSideEffects(outcome, codec)
+  await performSideEffects(outcome, codec, io)
 
   return buildOutput(outcome, timeout)
 }
@@ -276,28 +284,32 @@ async function determineOutcome(
 async function performSideEffects(
   outcome: MatchOutcome,
   codec: AnyCodec,
+  io: IO,
 ): Promise<void> {
   switch (outcome.type) {
     case 'missing-reference':
     case 'update-reference': {
-      await writeScreenshot(
+      await io.write(
         outcome.reference.path,
         await encodeScreenshot(outcome.reference, codec),
+        'reference',
       )
 
       break
     }
 
     case 'mismatch': {
-      await writeScreenshot(
+      await io.write(
         outcome.actual.path,
         await encodeScreenshot(outcome.actual, codec),
+        'actual',
       )
 
       if (outcome.diff) {
-        await writeScreenshot(
+        await io.write(
           outcome.diff.path,
           await codec.encode(outcome.diff.image, {}),
+          'diff',
         )
       }
 
@@ -551,16 +563,5 @@ async function takeScreenshotData({
   return {
     buffer: screenshot,
     image: await codec.decode(screenshot, {}),
-  }
-}
-
-/** Writes encoded images to disk, creating parent directories as needed. */
-async function writeScreenshot(path: string, image: TypedArray) {
-  try {
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, image)
-  }
-  catch (cause) {
-    throw new Error('Couldn\'t write file to fs', { cause })
   }
 }

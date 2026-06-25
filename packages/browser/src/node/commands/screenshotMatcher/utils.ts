@@ -1,11 +1,12 @@
 import type { SerializedLocator } from '@vitest/browser'
-
 // Note: this augments `screenshotOptions` types
 import type {} from '@vitest/browser-playwright'
 import type { BrowserCommandContext, BrowserConfigOptions } from 'vitest/node'
 import type { ScreenshotMatcherOptions } from '../../../../context'
 import type { ScreenshotMatcherArguments } from '../../../shared/screenshotMatcher/types'
 import type { AnyCodec } from './codecs'
+import type { TypedArray } from './types'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { platform } from 'node:os'
 import { deepMerge } from '@vitest/utils/helpers'
 import { basename, dirname, extname, join, relative, resolve } from 'pathe'
@@ -71,9 +72,15 @@ type SupportedCodecs = Parameters<typeof getCodec>[0]
 
 const supportedExtensions = ['png'] satisfies SupportedCodecs[]
 
+export interface IO {
+  read: (path: string) => Promise<TypedArray | null>
+  write: (path: string, data: TypedArray, kind: 'reference' | 'actual' | 'diff') => Promise<void>
+}
+
 export interface ResolvedOptions {
   codec: ReturnType<typeof getCodec>
   comparator: ReturnType<typeof getComparator>
+  io: IO
   resolvedOptions: GlobalOptions
   paths: {
     reference: string
@@ -147,6 +154,18 @@ export function resolveOptions(
   return {
     codec: getCodec(extension),
     comparator: getComparator(resolvedOptions.comparatorName, context),
+    io: {
+      read: async path => readFile(path).catch(() => null),
+      write: async (path, data) => {
+        try {
+          await mkdir(dirname(path), { recursive: true })
+          await writeFile(path, data)
+        }
+        catch (cause) {
+          throw new Error('Couldn\'t write file to fs', { cause })
+        }
+      },
+    },
     resolvedOptions,
     paths: {
       reference: resolvedOptions.resolveScreenshotPath(resolvePathData),
